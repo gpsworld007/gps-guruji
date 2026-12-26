@@ -430,9 +430,11 @@
 // ==================== 1. SUPABASE PUBLIC CLIENT ====================
 const SUPABASE_URL = 'https://ythenzpyudwwkjsjmjse.supabase.co';
 const SUPABASE_PUBLISHABLE_KEY = 'sb_publishable_4JiiMAr9GcVmwdbKnGh-0Q_yl6TRGqv';
-const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
-  auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
-});
+const sb = (window.supabase && typeof window.supabase.createClient === 'function')
+  ? window.supabase.createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+      auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true }
+    })
+  : null;
 
 const STORAGE_KEY = 'gps_guruji_local_v3';
 
@@ -1530,6 +1532,7 @@ function getFounderPrimary() {
 function getPublicAssetUrl(path) {
   if (!path) return '';
   if (/^https?:\/\//i.test(path)) return path;
+  if (!sb) return '';
   const { data } = sb.storage.from('public-assets').getPublicUrl(path);
   return data?.publicUrl || '';
 }
@@ -1561,6 +1564,7 @@ function showMsg(elId, text, type = 'info') {
 
 // ==================== 7. SUPABASE CMS & AUTH LOADERS ====================
 async function loadCmsData() {
+  if (!sb) { applyNoticeAndPopup(); updateHeader(); render(); return; }
   try {
     const [
       settingsRes,
@@ -1631,6 +1635,7 @@ function dismissCmsPopup() {
 }
 
 async function refreshUserSession(session) {
+  if (!sb) { updateHeader(); render(); return; }
   authState.session = session || null;
   authState.user = session?.user || null;
   authState.profile = null;
@@ -1642,11 +1647,16 @@ async function refreshUserSession(session) {
   authState.activePlanLabel = 'FREE';
 
   if (authState.user) {
-    const [profRes, purchRes, attRes] = await Promise.all([
-      sb.from('profiles').select('*').eq('id', authState.user.id).maybeSingle(),
-      sb.from('purchases').select('*, plans(*)').eq('user_id', authState.user.id).eq('status', 'paid'),
-      sb.from('test_attempts').select('*').eq('user_id', authState.user.id).order('completed_at', { ascending: false }).limit(100)
-    ]);
+    let profRes = {}, purchRes = {}, attRes = {};
+    try {
+      [profRes, purchRes, attRes] = await Promise.all([
+        sb.from('profiles').select('*').eq('id', authState.user.id).maybeSingle(),
+        sb.from('purchases').select('*, plans(*)').eq('user_id', authState.user.id).eq('status', 'paid'),
+        sb.from('test_attempts').select('*').eq('user_id', authState.user.id).order('completed_at', { ascending: false }).limit(100)
+      ]);
+    } catch (e) {
+      console.warn('Session data load warning:', e);
+    }
 
     if (profRes.data) {
       authState.profile = profRes.data;
@@ -2802,46 +2812,63 @@ function renderAuthModal() {
 }
 
 async function handleLogin() {
+  if (!sb) return showMsg('authMsg', t('इंटरनेट कनेक्शन जाँचें और पेज रिफ़्रेश करें।', 'Check internet connection and refresh.'), 'err');
   const email = document.getElementById('loginEmail').value.trim();
   const password = document.getElementById('loginPass').value;
   if (!email || !password) return showMsg('authMsg', t('ईमेल और पासवर्ड दोनों लिखें।', 'Enter both email and password.'), 'err');
   const btn = document.getElementById('btnDoLogin');
   btn.disabled = true;
-  const { data, error } = await sb.auth.signInWithPassword({ email, password });
-  btn.disabled = false;
-  if (error) return showMsg('authMsg', error.message, 'err');
-  await refreshUserSession(data.session);
-  closeModal('authModal');
+  try {
+    const { data, error } = await sb.auth.signInWithPassword({ email, password });
+    if (error) return showMsg('authMsg', error.message, 'err');
+    await refreshUserSession(data.session);
+    closeModal('authModal');
+  } catch (err) {
+    showMsg('authMsg', err?.message || 'Login failed. Please try again.', 'err');
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 async function handleSignup() {
+  if (!sb) return showMsg('authMsg', t('इंटरनेट कनेक्शन जाँचें और पेज रिफ़्रेश करें।', 'Check internet connection and refresh.'), 'err');
   const full_name = document.getElementById('signName').value.trim();
   const email = document.getElementById('signEmail').value.trim();
   const password = document.getElementById('signPass').value;
   if (!email || password.length < 6) return showMsg('authMsg', t('सही ईमेल और कम से कम 6 अक्षरों का पासवर्ड लिखें।', 'Enter valid email and 6+ char password.'), 'err');
   const btn = document.getElementById('btnDoSignup');
   btn.disabled = true;
-  const { data, error } = await sb.auth.signUp({
-    email,
-    password,
-    options: { data: { full_name }, emailRedirectTo: window.location.origin }
-  });
-  btn.disabled = false;
-  if (error) return showMsg('authMsg', error.message, 'err');
-  if (data.session) {
-    await refreshUserSession(data.session);
-    closeModal('authModal');
-  } else {
-    showMsg('authMsg', t('✅ वेरिफ़िकेशन ईमेल भेज दिया गया है। अपना इनबॉक्स चेक करके लिंक पर क्लिक करें।', '✅ Verification email sent. Please check your inbox and confirm.'), 'ok');
+  try {
+    const { data, error } = await sb.auth.signUp({
+      email,
+      password,
+      options: { data: { full_name }, emailRedirectTo: window.location.origin }
+    });
+    if (error) return showMsg('authMsg', error.message, 'err');
+    if (data.session) {
+      await refreshUserSession(data.session);
+      closeModal('authModal');
+    } else {
+      showMsg('authMsg', t('✅ वेरिफ़िकेशन ईमेल भेज दिया गया है। अपना इनबॉक्स चेक करके लिंक पर क्लिक करें।', '✅ Verification email sent. Please check your inbox and confirm.'), 'ok');
+    }
+  } catch (err) {
+    showMsg('authMsg', err?.message || 'Sign up failed. Please try again.', 'err');
+  } finally {
+    btn.disabled = false;
   }
 }
 
 async function handleResetPassword() {
+  if (!sb) return showMsg('authMsg', t('इंटरनेट कनेक्शन जाँचें और पेज रिफ़्रेश करें।', 'Check internet connection and refresh.'), 'err');
   const email = document.getElementById('resetEmail').value.trim();
   if (!email) return showMsg('authMsg', t('अपना ईमेल लिखें।', 'Enter your email.'), 'err');
-  const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin });
-  if (error) return showMsg('authMsg', error.message, 'err');
-  showMsg('authMsg', t('✅ पासवर्ड रीसेट लिंक आपके ईमेल पर भेज दिया गया है।', '✅ Password reset link sent to your email.'), 'ok');
+  try {
+    const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: window.location.origin });
+    if (error) return showMsg('authMsg', error.message, 'err');
+    showMsg('authMsg', t('✅ पासवर्ड रीसेट लिंक आपके ईमेल पर भेज दिया गया है।', '✅ Password reset link sent to your email.'), 'ok');
+  } catch (err) {
+    showMsg('authMsg', err?.message || 'Reset failed. Please try again.', 'err');
+  }
 }
 
 async function handleUpdatePassword() {
@@ -3194,7 +3221,7 @@ async function admSaveSiteSettings() {
     disclaimer_hi: document.getElementById('as_disc_hi').value.trim()
   };
 
-  const { error } = await sb.from('site_settings').update(payload).eq('id', 1);
+  const { error } = await sb.from('site_settings').upsert({ id: 1, ...payload }, { onConflict: 'id' });
   if (error) return showMsg('admMsg', `❌ ${error.message}`, 'err');
 
   await sb.from('site_content').upsert([
@@ -3338,6 +3365,14 @@ async function admUploadFounderPhoto(ev, founderId) {
   if (upErr) return showMsg('admMsg', `❌ ${upErr.message}`, 'err');
   if (founderId) {
     await sb.from('founder_profiles').update({ photo_path: path }).eq('id', founderId);
+  } else {
+    const base = getFounderPrimary();
+    await sb.from('founder_profiles').insert({
+      heading_hi: base.heading_hi, heading_en: base.heading_en,
+      full_name_hi: base.full_name_hi, full_name_en: base.full_name_en,
+      bio_hi: base.bio_hi, bio_en: base.bio_en,
+      qualifications: base.qualifications, photo_path: path, is_visible: true
+    });
   }
   await loadCmsData();
   showMsg('admMsg', '✅ फ़ोटो सफलतापूर्वक अपडेट हो गई!', 'ok');
@@ -3423,7 +3458,13 @@ function renderAdminPlans(area) {
 }
 
 async function admSeedDefaultPlans() {
-  const secId = (cms.sections && cms.sections[0]) ? cms.sections[0].id : null;
+  let secId = (cms.sections && cms.sections[0]) ? cms.sections[0].id : null;
+  if (!secId) {
+    const { data: secData } = await sb.from('sections').upsert({
+      slug: 'uptet-2027', title_hi: 'UPTET 2027', title_en: 'UPTET 2027', is_public: true, sort_order: 1
+    }, { onConflict: 'slug' }).select('id').maybeSingle();
+    if (secData?.id) secId = secData.id;
+  }
   const rows = [
     {
       slug: 'mock199',
@@ -3812,7 +3853,9 @@ function closeModal(id) { document.getElementById(id).classList.remove('open'); 
     document.getElementById('langModal').classList.add('open');
   }
 
-  // Listen for auth state changes (Login, Logout, Password Recovery)
+  if (!sb) return;
+
+  // Listen for auth state changes (deferred to avoid Supabase v2 lock deadlock)
   sb.auth.onAuthStateChange((event, session) => {
     if (event === 'PASSWORD_RECOVERY') {
       authState.session = session;
@@ -3821,12 +3864,17 @@ function closeModal(id) { document.getElementById(id).classList.remove('open'); 
       return;
     }
     if (event === 'SIGNED_IN' || event === 'SIGNED_OUT' || event === 'TOKEN_REFRESHED') {
-      refreshUserSession(session);
+      setTimeout(() => { refreshUserSession(session); }, 0);
     }
   });
 
-  const { data } = await sb.auth.getSession();
-  await refreshUserSession(data.session);
+  try {
+    const { data } = await sb.auth.getSession();
+    await refreshUserSession(data?.session || null);
+  } catch (e) {
+    console.warn('Initial session check warning:', e);
+    await loadCmsData();
+  }
 })();
 
 if ('serviceWorker' in navigator) {
